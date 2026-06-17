@@ -54,8 +54,10 @@ static enum {
 static bool arg_plymouth = false;
 static bool arg_console = false;
 static char *arg_device = NULL;
+static char *arg_id = NULL;
 
 STATIC_DESTRUCTOR_REGISTER(arg_device, freep);
+STATIC_DESTRUCTOR_REGISTER(arg_id, freep);
 
 static int send_passwords(const char *socket_name, char **passwords) {
         int r;
@@ -171,7 +173,7 @@ static int agent_ask_password_tty(
 }
 
 static int process_one_password_file(const char *filename, FILE *f) {
-        _cleanup_free_ char *socket_name = NULL, *message = NULL;
+        _cleanup_free_ char *socket_name = NULL, *message = NULL, *id = NULL;
         bool accept_cached = false, echo = false, silent = false;
         uint64_t not_after = 0;
         pid_t pid = 0;
@@ -181,6 +183,7 @@ static int process_one_password_file(const char *filename, FILE *f) {
                 { "Ask", "NotAfter",     config_parse_uint64, 0,                        &not_after     },
                 { "Ask", "Message",      config_parse_string, 0,                        &message       },
                 { "Ask", "PID",          config_parse_pid,    0,                        &pid           },
+                { "Ask", "Id",           config_parse_string, 0,                        &id            },
                 { "Ask", "AcceptCached", config_parse_bool,   0,                        &accept_cached },
                 { "Ask", "Echo",         config_parse_bool,   0,                        &echo          },
                 { "Ask", "Silent",       config_parse_bool,   0,                        &silent        },
@@ -214,9 +217,15 @@ static int process_one_password_file(const char *filename, FILE *f) {
         if (pid > 0 && pid_is_alive(pid) <= 0)
                 return 0;
 
+        /* Filter by ID if the --with-id flag is provided */
+        if (arg_id) {
+                if (!id || strcmp(id, arg_id) != 0)
+                        return 0;
+        }
+
         switch (arg_action) {
         case ACTION_LIST:
-                printf("'%s' (PID " PID_FMT ")\n", strna(message), pid);
+                printf("'%s' (ID %s, PID " PID_FMT ")\n", strna(message), id ? id : "none", pid);
                 return 0;
 
         case ACTION_WALL: {
@@ -518,6 +527,19 @@ static int parse_argv(int argc, char *argv[]) {
                                         return r;
                         }
                         break;
+                OPTION_LONG_FLAGS(OPTION_OPTIONAL_ARG, "with-id", "ID",
+                                  "Only respond to requests with matching ID"):
+                        arg_id = NULL;
+                        if (opts.arg) {
+                                if (isempty(opts.arg))
+                                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "Empty ID string is not allowed.");
+
+                                r = free_and_strdup_warn(&arg_id, opts.arg);
+                                if (r < 0)
+                                        return r;
+                        }
+                        break;
                 }
 
         if (option_parser_get_n_args(&opts) > 0)
@@ -656,7 +678,7 @@ static int ask_on_consoles(char *argv[]) {
         if (!arguments)
                 return log_oom();
 
-        /* Grant agents we spawn notify access too, so that once an agent establishes inotify watch
+        /* Grant agents we spawn notify access too, so that once an agent establishes an inotify watch
          * READY=1 from them is accepted by service manager (see process_and_watch_password_files()).
          *
          * Note that when any agent exits STOPPING=1 would also be sent, but that's utterly what we want,
